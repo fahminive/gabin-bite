@@ -107,7 +107,7 @@ class DeliveryRouteController extends Controller
         if (! empty($validated['q'])) {
             $titik = $this->geocodeProgresif($validated['q']);
 
-            return response()->json(['titik' => $titik]);
+            return response()->json(['titik' => $titik, 'alamat' => $validated['q']]);
         }
 
         $url = (string) $validated['url'];
@@ -140,9 +140,12 @@ class DeliveryRouteController extends Controller
         // Grendeng, Purwokerto Utara -> geocode nama tempatnya.
         $namaTempat = $this->ambilParamQ($finalUrl);
         if ($namaTempat !== null) {
-            $titik = $this->geocodeProgresif($namaTempat);
-            if ($titik) {
-                return response()->json(['titik' => $titik]);
+            $hasilGeocode = $this->geocodeProgresif($namaTempat);
+            if ($hasilGeocode !== null) {
+                return response()->json([
+                    'titik' => ['lat' => $hasilGeocode['lat'], 'lng' => $hasilGeocode['lng']],
+                    'alamat' => $hasilGeocode['alamat_terpilih'] ?? $namaTempat,
+                ]);
             }
         }
 
@@ -152,14 +155,17 @@ class DeliveryRouteController extends Controller
             $namaTempat = urldecode($m[1]);
             $namaTempat = preg_replace('/@.*$/', '', $namaTempat); // buang @lat,lng bila ada
             if ($namaTempat !== '' && ! isGmapsHostOnly($namaTempat)) {
-                $titik = $this->geocodeProgresif($namaTempat);
-                if ($titik) {
-                    return response()->json(['titik' => $titik]);
+                $hasilGeocode = $this->geocodeProgresif($namaTempat);
+                if ($hasilGeocode !== null) {
+                    return response()->json([
+                        'titik' => ['lat' => $hasilGeocode['lat'], 'lng' => $hasilGeocode['lng']],
+                        'alamat' => $hasilGeocode['alamat_terpilih'] ?? $namaTempat,
+                    ]);
                 }
             }
         }
 
-        return response()->json(['titik' => null]);
+        return response()->json(['titik' => null, 'alamat' => $namaTempat]);
     }
 
     /** Ambil nilai param ?q= dari URL (decoded), atau null. */
@@ -236,19 +242,78 @@ class DeliveryRouteController extends Controller
                 ->withHeaders(['Accept' => 'application/json'])
                 ->get('https://nominatim.openstreetmap.org/search', [
                     'format' => 'json',
-                    'limit' => 1,
+                    'limit' => 5,
                     'countrycodes' => 'id',
+                    'accept-language' => 'id',
                     'q' => $q,
                 ]);
-            if ($res->ok()) {
-                $data = $res->json();
-                if (! empty($data[0]['lat'])) {
-                    return ['lat' => (float) $data[0]['lat'], 'lng' => (float) $data[0]['lon']];
+            if (! $res->ok()) {
+                continue;
+            }
+            $data = $res->json();
+            if (empty($data)) {
+                continue;
+            }
+            // Pilih kandidat TERBAIK (bukan index 0 mentah-mentah): skor
+            // kemiripan display_name + bonus tipe alamat spesifik - ini yang
+            // memperbaiki akurasi ratusan meter / salah kota.
+            foreach ($data as $kandidat) {
+                $skor = $this->skorKandidat($q, $kandidat);
+                if ($skor > $skorTerbaik) {
+                    $skorTerbaik = $skor;
+                    $terbaik = [
+                        'lat' => (float) $kandidat['lat'],
+                        'lng' => (float) $kandidat['lon'],
+                        'alamat_terpilih' => $kandidat['display_name'] ?? $q,
+                    ];
                 }
+            }
+            // Varian penuh (pertama) sudah ketemu dgn skor bagus -> cukup
+            if ($i === 0 && $skorTerbaik >= 0.75) {
+                break;
             }
         }
 
-        return null;
+        return $terbaik;
+    }
+
+    /**
+     * Skor relevansi kandidat Nominatim (0..~1.1):
+     * + proporsi kata query (>=4 huruf) yang muncul di display_name
+     * + bonus type alamat spesifik (house/building/food/residential...)
+     * + penalti type kota/area administratif (sering jadi penyebab titik
+     *   meleset ke pusat kota / kota lain)
+     * + bonus kecil bila nama tempat kandidat muncul utuh di query
+     */
+    private function skorKandidat(string $q, array $kandidat): float
+    {
+        $display = mb_strtolower((string) ($kandidat['display_name'] ?? ''));
+        $namaTempat = mb_strtolower((string) ($kandidat['name'] ?? ''));
+        $type = (string) ($kandidat['type'] ?? '');
+
+        $kataQ = preg_split('/\s+/', $q, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $kataQ = array_values(array_filter($kataQ, fn ($w) => mb_strlen($w) >= 4));
+        $cocok = 0;
+        foreach ($kataQ as $w) {
+            if (str_contains($display, mb_strtolower($w))) {
+                $cocok++;
+            }
+        }
+        $skorKata = count($kataQ) === 0 ? 0.3 : $cocok / count($kataQ);
+
+        if (in_array($type, ['house', 'building', 'residential', 'food', 'restaurant', 'cafe', 'fast_food'], true)) {
+            $bonusType = 0.25;
+        } elseif (in_array($type, ['neighbourhood', 'suburb', 'village', 'hamlet'], true)) {
+            $bonusType = 0.1;
+        } elseif (in_array($type, ['city', 'town', 'administrative', 'county'], true)) {
+            $bonusType = -0.3;
+        } else {
+            $bonusType = 0.0;
+        }
+
+        $bonusNama = ($namaTempat !== '' && str_contains(mb_strtolower($q), $namaTempat)) ? 0.15 : 0.0;
+
+        return round($skorKata * 0.6 + $bonusType + $bonusNama, 3);
     }
 
     /** Segmen alamat yang terlalu umum (membuat Nominatim gagal). */
@@ -371,5 +436,11 @@ function isGmapsHostOnly(string $teks): bool
         $row = DB::table('settings')->where('key', 'dapur')->first();
 
         return $row ? json_decode($row->value, true) : null;
+    }
+
+    /** Ekspos ke API mobile (wrapper JSON murni). */
+    public function getDapurPublic(): ?array
+    {
+        return $this->getDapur();
     }
 }
