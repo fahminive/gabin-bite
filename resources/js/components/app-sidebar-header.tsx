@@ -11,11 +11,11 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { UserMenuContent } from '@/components/user-menu-content';
-import { MobileMenuSheet } from '@/components/mobile-menu-sheet';
 import { useAppearance } from '@/hooks/use-appearance';
 import { useInitials } from '@/hooks/use-initials';
 import type { BreadcrumbItem as BreadcrumbItemType, User } from '@/types';
 import { dashboard } from '@/routes';
+import { edit } from '@/routes/profile';
 
 export function AppSidebarHeader({
     breadcrumbs = [],
@@ -79,10 +79,22 @@ export function AppSidebarHeader({
                     )}
                 </Button>
 
-                {/* Mobile: tombol menu semua-menu (pengganti icon profil) */}
-                <div className="md:hidden">
-                    <MobileMenuSheet />
-                </div>
+                {/* Mobile: profil langsung (menu lengkap ada di bottom nav) */}
+                {user && (
+                    <Link
+                        href={edit()}
+                        prefetch
+                        aria-label="Menu Pengguna"
+                        className="md:hidden flex items-center rounded-full p-0.5 focus:outline-hidden"
+                    >
+                        <Avatar className="h-7 w-7 border border-border">
+                            <AvatarImage src={user.avatar} alt={user.name} />
+                            <AvatarFallback className="text-[10px] font-extrabold bg-primary/10 text-primary">
+                                {getInitials(user.name)}
+                            </AvatarFallback>
+                        </Avatar>
+                    </Link>
+                )}
 
                 {/* User Dropdown Shortcut - desktop saja */}
                 {user && (

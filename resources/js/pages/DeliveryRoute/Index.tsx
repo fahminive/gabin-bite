@@ -611,7 +611,12 @@ export default function DeliveryRouteIndex({ batches, dapur: dapurProp }: Props)
                 .filter((t): t is LatLng => t !== null)),
             ...(pulangKeDapur ? [{ lat: dapur.latitude, lng: dapur.longitude }] : []),
         ];
-        const legs = await osrmLegs(koordinat);
+        let legs = await osrmLegs(koordinat);
+        // Retry sekali setelah 2 detik (OSRM publik kadang rate-limit)
+        if (!legs) {
+            await new Promise((r) => setTimeout(r, 2000));
+            legs = await osrmLegs(koordinat);
+        }
         if (legs) {
             setHasil((prev) =>
                 prev
@@ -622,6 +627,20 @@ export default function DeliveryRouteIndex({ batches, dapur: dapurProp }: Props)
                           geometri: legs.geometriPerLeg.flat(),
                           jarak: legs.jarak,
                           durasi: legs.durasi,
+                      }
+                    : prev,
+            );
+        } else if (hasil.garisPerTitik.length === 0) {
+            // OSRM gagal total: fallback garis lurus antar titik (tetap ada
+            // gambaran arah, diganti garis jalan saat OSRM berhasil)
+            const garisLurus = koordinat.map((c) => [c.lat, c.lng] as [number, number]);
+            setHasil((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          garisPerTitik: garisLurus
+                              .slice(0, -1)
+                              .map((p, i) => [p, garisLurus[i + 1]]),
                       }
                     : prev,
             );
@@ -651,34 +670,69 @@ export default function DeliveryRouteIndex({ batches, dapur: dapurProp }: Props)
         hasil && titikAktifKey ? hasil.urutanKunjungan.indexOf(titikAktifKey) : null;
 
     /**
-     * Mode GPS: hitung leg mana yang sudah "menginjak" posisi GPS (jarak
-     * GPS ke salah satu ujung leg < 50m) - leg itu dan sebelumnya dihapus
-     * dari garis, layaknya rute gmaps yang berkurang saat dikendarai.
+     * Mode GPS: rute terpotong sepanjang GPS menginjak (ala gmaps).
+     * - Leg yang ujung AKHIRnya sudah dekat GPS (<50m) dianggap selesai
+     *   (berurutan dari awal; dekat ujung AWAL tidak dihitung - saat start
+     *   di dapur GPS memang dekat ujung awal leg 0).
+     * - Leg berjalan (berikutnya) dipangkas dari titik proyeksi GPS ke
+     *   garisnya, jadi garis berkurang terus selama berkendara.
      */
-    const potonganGaris = (() => {
-        if (modeStart !== 'gps' || !jalankan || !posisiSaya || !hasil?.garisPerTitik.length) {
+    const garisModeGps = (() => {
+        const semua = hasil?.garisPerTitik ?? [];
+        if (modeStart !== 'gps' || !jalankan || !posisiSaya || semua.length === 0) {
             return null;
         }
-        const dekat = (leg: Array<[number, number]>) => {
-            const ujungA = leg[0];
+        // 1. Hitung berapa leg penuh yang sudah dilewati
+        let potongan = 0;
+        for (const leg of semua) {
             const ujungB = leg[leg.length - 1];
-            const dA = haversine(
-                posisiSaya,
-                { lat: ujungA[0], lng: ujungA[1] },
-            );
-            const dB = haversine(
-                posisiSaya,
-                { lat: ujungB[0], lng: ujungB[1] },
-            );
-            return Math.min(dA, dB) < 50;
-        };
-        // Leg pertama yang BELUM dilewati = batas potongan
-        for (let i = 0; i < hasil.garisPerTitik.length; i++) {
-            if (!dekat(hasil.garisPerTitik[i])) {
-                return i;
+            if (haversine(posisiSaya, { lat: ujungB[0], lng: ujungB[1] }) < 50) {
+                potongan += 1;
+            } else {
+                break;
             }
         }
-        return hasil.garisPerTitik.length;
+        const sisa = semua.slice(potongan).map((leg) => [...leg]);
+        // 2. Pangkas bagian awal leg berjalan sesuai proyeksi GPS
+        if (sisa.length > 0) {
+            const leg = sisa[0];
+            const cosLat = Math.cos((posisiSaya.lat * Math.PI) / 180);
+            const px = posisiSaya.lng * cosLat;
+            const py = posisiSaya.lat;
+            let terbaik = { jarak: Infinity, i: 0, t: 0 };
+            for (let i = 0; i < leg.length - 1; i++) {
+                const ax = leg[i][1] * cosLat;
+                const ay = leg[i][0];
+                const bx = leg[i + 1][1] * cosLat;
+                const by = leg[i + 1][0];
+                const dx = bx - ax;
+                const dy = by - ay;
+                const len2 = dx * dx + dy * dy;
+                const t =
+                    len2 > 0
+                        ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2))
+                        : 0;
+                // jarak equirectangular -> meter kasar
+                const jarak =
+                    Math.hypot(px - (ax + t * dx), py - (ay + t * dy)) * 111_320;
+                if (jarak < terbaik.jarak) {
+                    terbaik = { jarak, i, t };
+                }
+            }
+            // GPS memang menginjak leg ini (<60m) & sudah maju dari titik awal
+            if (
+                terbaik.jarak < 60 &&
+                terbaik.t > 0.05 &&
+                terbaik.i + terbaik.t < leg.length - 1
+            ) {
+                const proj: [number, number] = [
+                    leg[terbaik.i][0] + (leg[terbaik.i + 1][0] - leg[terbaik.i][0]) * terbaik.t,
+                    leg[terbaik.i][1] + (leg[terbaik.i + 1][1] - leg[terbaik.i][1]) * terbaik.t,
+                ];
+                sisa[0] = [proj, ...leg.slice(terbaik.i + 1)];
+            }
+        }
+        return { sisa, potongan };
     })();
 
     /** Marker utk peta: saat ada hasil urut kunjungan bernomor, saat belum urut nomor urut klik. */
@@ -811,9 +865,9 @@ export default function DeliveryRouteIndex({ batches, dapur: dapurProp }: Props)
                                 markers={markersUntukPeta}
                                 dapur={dapur ? { lat: dapur.latitude, lng: dapur.longitude } : null}
                                 polyline={!jalankan ? hasil?.geometri : undefined}
-                                garisPerTitik={hasil?.garisPerTitik}
+                                garisPerTitik={garisModeGps ? garisModeGps.sisa : hasil?.garisPerTitik}
                                 titikAktif={jalankan ? indexTitikAktif : null}
-                                potongGarisSampai={potonganGaris}
+                                potongGarisSampai={null}
                                 titikSaya={posisiSaya}
                                 onMapClick={onMapClickDenganStop}
                                 tinggiClass={
