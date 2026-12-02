@@ -100,6 +100,9 @@ class PembelianApiController extends Controller
                 $bahanBaku->increment('stok', $qtyMasukStok);
             }
 
+            // Catatan: pembelian TIDAK membuat entri kas (identik dgn web).
+            // Kas keluar terjadi lewat hutang/pembayaran cicilan, bukan di sini.
+
             $pembelian = Pembelian::find($pembelianId);
             if ($validated['sumber_dana'] === 'pribadi') {
                 $splitBill->createForPembelian($pembelian);
