@@ -5,22 +5,31 @@ import 'api_client.dart';
 class DeliveryApi {
   /// Semua batch PO.
   static Future<List<Batch>> batches() async {
-    final res = await ApiClient.instance.dio.get('/api/v1/delivery-route/batches');
+    final res = await ApiClient.instance.dio.get(
+      '/api/v1/delivery-route/batches',
+    );
     final list = (res.data['batches'] as List?) ?? [];
-    return list.map((j) => Batch.fromJson(Map<String, dynamic>.from(j as Map))).toList();
+    return list
+        .map((j) => Batch.fromJson(Map<String, dynamic>.from(j as Map)))
+        .toList();
   }
 
   /// Stops belum_diberikan utk batch.
   static Future<List<Stop>> stops(int batchId) async {
-    final res = await ApiClient.instance.dio
-        .get('/api/v1/delivery-route/batches/$batchId/stops');
+    final res = await ApiClient.instance.dio.get(
+      '/api/v1/delivery-route/batches/$batchId/stops',
+    );
     final list = (res.data['stops'] as List?) ?? [];
-    return list.map((j) => Stop.fromJson(Map<String, dynamic>.from(j as Map))).toList();
+    return list
+        .map((j) => Stop.fromJson(Map<String, dynamic>.from(j as Map)))
+        .toList();
   }
 
   /// Lokasi dapur.
   static Future<Dapur?> dapur() async {
-    final res = await ApiClient.instance.dio.get('/api/v1/delivery-route/dapur');
+    final res = await ApiClient.instance.dio.get(
+      '/api/v1/delivery-route/dapur',
+    );
     final j = res.data['dapur'];
     if (j == null) return null;
     return Dapur.fromJson(Map<String, dynamic>.from(j as Map));
@@ -32,12 +41,15 @@ class DeliveryApi {
     required LatLng titik,
     String? alamat,
   }) async {
-    await ApiClient.instance.dio.post('/api/v1/delivery-route/stops/point', data: {
-      'id': id,
-      'latitude': titik.lat,
-      'longitude': titik.lng,
-      if (alamat != null) 'alamat': alamat,
-    });
+    await ApiClient.instance.dio.post(
+      '/api/v1/delivery-route/stops/point',
+      data: {
+        'id': id,
+        'latitude': titik.lat,
+        'longitude': titik.lng,
+        'alamat': ?alamat,
+      },
+    );
   }
 
   /// Tandai stop sampai (potong stok + status sudah_diberikan).
@@ -46,12 +58,15 @@ class DeliveryApi {
     LatLng? titik,
     String? alamat,
   }) async {
-    await ApiClient.instance.dio.post('/api/v1/delivery-route/stops/complete', data: {
-      'id': id,
-      if (titik != null) 'latitude': titik.lat,
-      if (titik != null) 'longitude': titik.lng,
-      if (alamat != null) 'alamat': alamat,
-    });
+    await ApiClient.instance.dio.post(
+      '/api/v1/delivery-route/stops/complete',
+      data: {
+        'id': id,
+        if (titik != null) 'latitude': titik.lat,
+        if (titik != null) 'longitude': titik.lng,
+        'alamat': ?alamat,
+      },
+    );
   }
 
   /// Resolve link gmaps / geocode alamat teks server-side.
@@ -59,7 +74,7 @@ class DeliveryApi {
   static Future<ResolveResult?> resolveGmaps({String? url, String? q}) async {
     final res = await ApiClient.instance.dio.post(
       '/api/v1/delivery-route/resolve-gmaps',
-      data: {if (url != null) 'url': url, if (q != null) 'q': q},
+      data: {'url': ?url, 'q': ?q},
     );
     final titik = res.data['titik'];
     final alamat = res.data['alamat'];

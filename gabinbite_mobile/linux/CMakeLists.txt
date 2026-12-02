@@ -74,6 +74,14 @@ set_target_properties(${BINARY_NAME}
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Keep the bundled JSON header's Clang deprecation warning from failing the
+# secure-storage plugin build while retaining -Werror for other diagnostics.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND
+   TARGET flutter_secure_storage_linux_plugin)
+  target_compile_options(flutter_secure_storage_linux_plugin PRIVATE
+    -Wno-error=deprecated-literal-operator)
+endif()
+
 
 # === Installation ===
 # By default, "installing" just makes a relocatable bundle in the build
